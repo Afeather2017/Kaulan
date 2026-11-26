@@ -77,6 +77,12 @@ unchanged queue. Native completion still advances inside
 `MusicPlayerService`, because playback must continue while the webview is
 backgrounded or destroyed; incoming snapshots reconcile the engine afterward.
 
+Queue refreshes, including LUFS updates, preserve the native track while it
+loads or plays. The service finds that track in the updated queue by its
+playback identity, so a stale frontend index cannot change the displayed song
+after native auto-advance. If the refresh removes the active track, the service
+releases it before reporting the replacement selection.
+
 Seeking carries an explicit `autoPlay` option. The product default is to resume
 after a seek, including lyric-line and progress-bar seeks. The plugin keeps
 `seekAndPlay` only for compatibility.
