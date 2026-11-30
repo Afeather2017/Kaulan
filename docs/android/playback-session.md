@@ -73,9 +73,15 @@ sequenceDiagram
 
 The frontend engine computes next and previous indices according to the active
 play mode. The Android backend calls `playTrackAtIndex` without re-sending an
-unchanged queue. Native completion still advances inside
+unchanged queue. The UI restores the native session's saved play mode at startup.
+When a queue changes, the backend waits for native acceptance before selecting
+an index. Overlapping requests complete these two steps in order.
+
+Native completion advances inside
 `MusicPlayerService`, because playback must continue while the webview is
 backgrounded or destroyed; incoming snapshots reconcile the engine afterward.
+Completion starts the selected track at position zero, including when a loop or
+a single-song queue reuses the same player.
 
 Queue refreshes, including LUFS updates, preserve the native track while it
 loads or plays. The service finds that track in the updated queue by its
@@ -109,9 +115,9 @@ on the placeholder instead of retrying forever.
 
 ## Source Resolution
 
-Only a `content://` URI or an absolute filesystem path on localhost is sent as
-`local_raw`. A restored basename is not directly openable by `MediaPlayer`, so
-it remains a `kaulan` identity and streams through the backend.
+A local `content://` URI or absolute filesystem path is sent directly as
+`local_raw`. A restored basename streams through the backend. When the entry
+has no device ID, Kaulan sends the library's HTTP stream URL as its locator.
 
 Before playing a `kaulan` entry, the service requests:
 

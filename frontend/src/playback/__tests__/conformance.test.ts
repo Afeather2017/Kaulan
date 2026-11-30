@@ -223,6 +223,7 @@ class FakeNativeService {
     this.index = payload.currentIndex ?? 0;
     this.playMode = playMode;
     this.emitEvent("transition");
+    return { success: true, message: undefined as string | undefined };
   }
 
   async playTrackAtIndex(index: number, autoPlay: boolean, startAtMs?: number) {
@@ -233,6 +234,7 @@ class FakeNativeService {
     this.playing = false;
     this.emitEvent("transition");
     await this.prepareTrack();
+    return { success: true };
   }
 
   private async prepareTrack() {
@@ -297,6 +299,7 @@ class FakeNativeService {
   async setPlayMode(playMode: string) {
     this.playMode = playMode;
     this.emitEvent("transition");
+    return { success: true };
   }
 
   async getPlaybackSession() {
@@ -584,6 +587,64 @@ describe("playback interface conformance", () => {
   });
 
   describe("android native path (events mirror the service)", () => {
+    it("keeps each track selection paired with its queue during overlapping loads", async () => {
+      const h = await setupHarness("android");
+      const [first, second, third] = makeSongs();
+      const push = h.native.setPlayingQueue.bind(h.native);
+      let acknowledge!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        acknowledge = resolve;
+      });
+      vi.spyOn(h.native, "setPlayingQueue").mockImplementationOnce(
+        async (...args: Parameters<typeof push>) => {
+          const result = await push(...args);
+          await pending;
+          return result;
+        },
+      );
+
+      const firstLoad = h.engine.playSongAtIndex(second, 1, [first, second]);
+      await vi.advanceTimersByTimeAsync(0);
+      const secondLoad = h.engine.playSongAtIndex(third, 0, [third, first]);
+      await vi.advanceTimersByTimeAsync(0);
+      acknowledge();
+      await Promise.all([firstLoad, secondLoad]);
+
+      expect(h.native.queue.map((song) => song.id)).toEqual([3, 1]);
+      expect(h.native.index).toBe(0);
+      expect(h.engine.currentSong.value?.id).toBe(3);
+    });
+
+    it("does not select an index on the old queue when the replacement is rejected", async () => {
+      const h = await setupHarness("android");
+      const [first, second, third] = makeSongs();
+      await h.engine.playSong(first, undefined, [first]);
+      const playAtIndex = vi.spyOn(h.native, "playTrackAtIndex");
+      vi.spyOn(h.native, "setPlayingQueue").mockResolvedValueOnce({
+        success: false,
+        message: "Invalid queue locator",
+      });
+
+      await expect(
+        h.engine.playSong(second, undefined, [second, third]),
+      ).rejects.toThrow("Invalid queue locator");
+      expect(playAtIndex).not.toHaveBeenCalled();
+      await h.engine.playSong(second, undefined, [second, third]);
+      expect(h.native.queue[0].id).toBe(2);
+      expect(h.engine.currentSong.value?.id).toBe(2);
+    });
+
+    it("streams a restored local entry without a device id", async () => {
+      const h = await setupHarness("android");
+      const song = { ...makeSongs()[0], path: "song1.mp3", device_id: "" };
+      await h.engine.playSong(song, undefined, [song]);
+
+      expect(h.native.queue[0]).toMatchObject({
+        sourceKind: "local_raw",
+        localUri: "http://localhost:2080/api/music/id/1",
+      });
+    });
+
     it("native completion auto-advance reconciles the engine", async () => {
       const h = await setupHarness("android");
       await h.engine.playSong(makeSongs()[0], undefined, makeSongs());
@@ -648,12 +709,14 @@ describe("playback interface conformance", () => {
       const first = await setupHarness("android");
       await first.engine.playSong(makeSongs()[0], undefined, makeSongs());
       await first.engine.pause();
+      await first.native.setPlayMode("loop");
       expect(first.engine.status.value).toBe("paused");
 
       // New engine + backend instances over the SAME native service state.
       const second = await setupHarness("android", { keepServices: true });
 
       expect(second.engine.currentSong.value?.id).toBe(1);
+      expect(second.engine.playMode.value).toBe("loop");
       expect(second.engine.status.value).toBe("paused");
       expect(second.engine.duration.value).toBe(180);
 
