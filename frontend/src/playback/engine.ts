@@ -512,6 +512,7 @@ export function createPlaybackEngine(
 
     unlisten = backend.on(handleBackendEvent);
     const snapshot = await backend.init();
+    playMode.value = snapshot.playMode;
     applySnapshot(snapshot, "restore");
     startTicker();
 
@@ -560,10 +561,6 @@ export function createPlaybackEngine(
   if (getCurrentScope()) {
     onScopeDispose(cleanup);
   }
-
-  // Restored sessions keep no playMode in storage; the backend init snapshot
-  // must not override the engine's mode (engine is the play-mode authority),
-  // so snapshots are deliberately not applied to playMode anywhere.
 
   return {
     // state

@@ -1,0 +1,49 @@
+diff --git a/android/src/main/java/com/plugin/music_notification/core/PlayerCore.kt b/android/src/main/java/com/plugin/music_notification/core/PlayerCore.kt
+--- a/android/src/main/java/com/plugin/music_notification/core/PlayerCore.kt
++++ b/android/src/main/java/com/plugin/music_notification/core/PlayerCore.kt
+@@ -205,15 +205,17 @@ class PlayerCore(
+-    fun next(): CommandResult {
++    fun next(): CommandResult = advanceToNext(startAtMs = null)
++
++    private fun advanceToNext(startAtMs: Long?): CommandResult {
+         if (tracks.isEmpty()) {
+             return CommandResult(success = false, message = "No tracks in queue")
+         }
+         if (playMode == "loop" && currentTrackIndex in tracks.indices) {
+-            requestPlayback(currentTrackIndex, playWhenReady = true, startAtMs = null, direction = 1, remaining = tracks.size)
++            requestPlayback(currentTrackIndex, playWhenReady = true, startAtMs = startAtMs, direction = 1, remaining = tracks.size)
+             return CommandResult(success = true)
+         }
+         currentTrackIndex = if (currentTrackIndex in tracks.indices) {
+             (currentTrackIndex + 1) % tracks.size
+         } else {
+             0
+         }
+-        requestPlayback(currentTrackIndex, playWhenReady = true, startAtMs = null, direction = 1, remaining = tracks.size)
++        requestPlayback(currentTrackIndex, playWhenReady = true, startAtMs = startAtMs, direction = 1, remaining = tracks.size)
+         return CommandResult(success = true)
+@@ -528,7 +530,7 @@ class PlayerCore(
+                         return
+                     }
+-                    next()
++                    advanceToNext(startAtMs = 0L)
+                 }
+             }
+         )
+     }
+diff --git a/android/src/test/java/com/plugin/music_notification/core/PlayerCoreLifecycleTest.kt b/android/src/test/java/com/plugin/music_notification/core/PlayerCoreLifecycleTest.kt
+--- a/android/src/test/java/com/plugin/music_notification/core/PlayerCoreLifecycleTest.kt
++++ b/android/src/test/java/com/plugin/music_notification/core/PlayerCoreLifecycleTest.kt
+@@ -269,9 +269,11 @@ class PlayerCoreLifecycleTest {
+         // Each completion re-requests the same track through the fast path;
+         // the reused engine's callbacks must stay live for the next one.
+         for (round in 2..4) {
++            harness.engines[0].advanceTo(FakeEngine.DURATION_MS)
+             harness.engines[0].fireCompletion()
+             harness.runUntilIdle()
+             assertEquals("completion #${round - 1} must re-request the track", round, harness.resolver.resolved.size)
+             assertEquals("playing", harness.core.status)
++            assertEquals(0L, harness.core.runtimeSnapshot().positionMs)
+         }
+         assertEquals(1, harness.engines.size)
+     }

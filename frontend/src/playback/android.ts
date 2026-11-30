@@ -5,6 +5,7 @@ import { resolveSourceApiBase } from "@/utils/api";
 import { loadStoredQueue, resolveQueueState } from "@/playback/shared";
 import type {
   BackendEvent,
+  LoadOptions,
   NormalizationConfigPayload,
   PlaybackBackend,
   PlaybackSnapshot,
@@ -48,13 +49,22 @@ export function createAndroidBackend(
   const listeners = new Set<(event: BackendEvent) => void>();
   let unlistenEvents: (() => void) | null = null;
   let sessionQueue: MusicInfo[] = [];
-  let sessionIndex = -1;
   let sessionPlayMode: PlayMode = "sequential";
   let lastPushedKey: string | null = null;
   let lastEmittedSnapshot: PlaybackSnapshot | null = null;
+  let queueCommands = Promise.resolve();
+  let queueWriteInProgress = false;
+  let queueRevision = 0;
   let disposed = false;
 
   const getSourceGroups = () => options.sourceGroups();
+
+  const runQueueCommand = (command: () => Promise<void>) => {
+    // Each selection index belongs to the queue accepted by the same command.
+    const result = queueCommands.then(command);
+    queueCommands = result.catch(() => {});
+    return result;
+  };
 
   const emit = (event: BackendEvent) => {
     if (event.type === "snapshot") {
@@ -68,7 +78,7 @@ export function createAndroidBackend(
   // restored from storage (collections, persisted queue) store "" for the
   // local device, so backfill the owning source group's id at queue-build time.
   const resolveQueueDeviceId = (song: MusicInfo): string | null => {
-    if (song.device_id) {
+    if (song.device_id?.trim()) {
       return song.device_id;
     }
     const apiBase = resolveSourceApiBase(song.source_key);
@@ -77,7 +87,7 @@ export function createAndroidBackend(
     const groupDeviceId = getSourceGroups().find(
       (group) => group.apiBase === apiBase,
     )?.device_id;
-    return groupDeviceId || null;
+    return groupDeviceId?.trim() || null;
   };
 
   const usesRawPlaybackPath = (song: MusicInfo): boolean => {
@@ -97,11 +107,12 @@ export function createAndroidBackend(
       : null;
 
   const toQueueSong = (song: MusicInfo): QueueSong => {
-    const localRaw = usesRawPlaybackPath(song);
+    const rawPath = usesRawPlaybackPath(song);
     const temporary = !!song.source || (!!song.is_temporary && song.id <= 0);
+    const deviceId = temporary || rawPath ? null : resolveQueueDeviceId(song);
     const sourceKind = temporary
       ? "temporary"
-      : localRaw
+      : rawPath || !deviceId
         ? "local_raw"
         : "kaulan";
     const tempSongUrl =
@@ -112,9 +123,15 @@ export function createAndroidBackend(
     return {
       id: song.id,
       name: song.name,
-      deviceId: sourceKind === "kaulan" ? resolveQueueDeviceId(song) : null,
+      deviceId,
       sourceKind,
-      localUri: sourceKind === "local_raw" ? song.path : null,
+      // Restored entries without a device id can use the library's HTTP stream.
+      localUri:
+        sourceKind === "local_raw"
+          ? rawPath
+            ? song.path
+            : `${resolveSourceApiBase(song.source_key)}/music/id/${song.id}`
+          : null,
       tempSongUrl,
       lufs: song.lufs,
       coverUrl:
@@ -162,18 +179,6 @@ export function createAndroidBackend(
     };
   };
 
-  // Content-only identity: index changes ride playTrackAtIndex and must not
-  // trigger a queue re-push.
-  const queuePushKey = (queue: MusicInfo[]): string =>
-    JSON.stringify({
-      q: queue.map((song) => [
-        song.id,
-        song.device_id ?? null,
-        song.stream_url ?? song.path,
-      ]),
-      m: sessionPlayMode,
-    });
-
   const snapshotFromSession = (
     session: PlaybackSession,
     positionAtMs: number,
@@ -181,12 +186,11 @@ export function createAndroidBackend(
   ): PlaybackSnapshot => {
     const songs =
       queueOverride ?? session.queue.songs.map(androidSongToMusicInfo);
-    const resolved = resolveQueueState(
-      songs,
-      null,
-      session.currentSongId,
-      session.queue.currentIndex,
-    );
+    const nativeIndex = session.queue.currentIndex ?? -1;
+    const resolved =
+      !queueOverride && songs[nativeIndex]
+        ? { currentSong: songs[nativeIndex], currentIndex: nativeIndex }
+        : resolveQueueState(songs, null, session.currentSongId, nativeIndex);
     const runtime = session.runtime;
     const status: NativePlaybackStatus =
       runtime.status ??
@@ -211,8 +215,10 @@ export function createAndroidBackend(
   // degenerate placeholder; rebuild state from the localStorage copy instead.
   const resyncSession = async (reason: SnapshotReason): Promise<void> => {
     const plugin = await loadPluginApi();
+    if (queueWriteInProgress) return;
+    const revision = queueRevision;
     const session = await plugin.getPlaybackSession();
-    if (disposed) return;
+    if (disposed || revision !== queueRevision) return;
 
     const converted = session.queue.songs.map(androidSongToMusicInfo);
     const shouldRecoverFromStorage =
@@ -233,8 +239,8 @@ export function createAndroidBackend(
 
     const snapshot = snapshotFromSession(session, Date.now(), queueOverride);
     sessionQueue = snapshot.queue ?? [];
-    sessionIndex = snapshot.currentIndex;
     sessionPlayMode = snapshot.playMode;
+    lastPushedKey = null;
     emit({ type: "snapshot", snapshot, reason });
   };
 
@@ -261,7 +267,6 @@ export function createAndroidBackend(
     }
 
     const mode = (event.playMode as PlayMode) ?? sessionPlayMode;
-    sessionIndex = event.index;
     sessionPlayMode = mode;
     const snapshot: PlaybackSnapshot = {
       status: event.status,
@@ -284,20 +289,58 @@ export function createAndroidBackend(
     });
   };
 
-  const ensureNativeQueueSynced = async (
+  const pushNativeQueue = async (
     plugin: PluginApi,
     queue: MusicInfo[],
+    index: number,
+    force = false,
   ): Promise<void> => {
-    const key = queuePushKey(queue);
-    if (key === lastPushedKey) {
-      return;
-    }
+    const songs = queue.map(toQueueSong);
+    const mode = sessionPlayMode;
+    const key = JSON.stringify([songs, mode]);
+    if (!force && key === lastPushedKey) return;
+
+    const previousQueue = sessionQueue;
     const payload: PlayingQueue = {
-      songs: queue.map(toQueueSong),
-      currentIndex: sessionIndex >= 0 ? sessionIndex : null,
+      songs,
+      currentIndex: index >= 0 ? index : null,
     };
-    await plugin.setPlayingQueue(payload, sessionPlayMode as NativePlayMode);
-    lastPushedKey = key;
+    sessionQueue = queue;
+    queueWriteInProgress = true;
+    queueRevision++;
+    try {
+      const result = await plugin.setPlayingQueue(
+        payload,
+        mode as NativePlayMode,
+      );
+      if (!result.success)
+        throw new Error(result.message || "Could not replace Android queue");
+      lastPushedKey = key;
+    } catch (error) {
+      sessionQueue = previousQueue;
+      lastPushedKey = null;
+      throw error;
+    } finally {
+      queueWriteInProgress = false;
+    }
+  };
+
+  const playIndex = async (
+    plugin: PluginApi,
+    index: number,
+    options?: LoadOptions,
+  ) => {
+    const startMs =
+      options?.startAtSec === undefined
+        ? undefined
+        : Math.max(0, Math.floor(options.startAtSec * 1000));
+    const result = await plugin.playTrackAtIndex(
+      index,
+      options?.playWhenReady ?? true,
+      startMs,
+    );
+    if (!result.success)
+      throw new Error(result.message || "Could not select Android track");
   };
 
   const backend: PlaybackBackend = {
@@ -327,6 +370,7 @@ export function createAndroidBackend(
     },
 
     getSession: async () => {
+      await queueCommands;
       await resyncSession("restore");
       if (!lastEmittedSnapshot) {
         throw new Error("Android session resync produced no snapshot");
@@ -334,20 +378,12 @@ export function createAndroidBackend(
       return lastEmittedSnapshot;
     },
 
-    load: async (queue, index, loadOptions) => {
-      const playWhenReady = loadOptions?.playWhenReady ?? true;
-      const plugin = await loadPluginApi();
-      sessionQueue = queue;
-      sessionIndex = index;
-      await ensureNativeQueueSynced(plugin, queue);
-      await plugin.playTrackAtIndex(
-        index,
-        playWhenReady,
-        loadOptions?.startAtSec !== undefined
-          ? Math.max(0, Math.floor(loadOptions.startAtSec * 1000))
-          : undefined,
-      );
-    },
+    load: (queue, index, loadOptions) =>
+      runQueueCommand(async () => {
+        const plugin = await loadPluginApi();
+        await pushNativeQueue(plugin, queue, index);
+        await playIndex(plugin, index, loadOptions);
+      }),
 
     play: async () => {
       const plugin = await loadPluginApi();
@@ -367,37 +403,26 @@ export function createAndroidBackend(
       });
     },
 
-    skipTo: async (index, loadOptions) => {
-      const playWhenReady = loadOptions?.playWhenReady ?? true;
-      const plugin = await loadPluginApi();
-      sessionIndex = index;
-      await ensureNativeQueueSynced(plugin, sessionQueue);
-      await plugin.playTrackAtIndex(
-        index,
-        playWhenReady,
-        loadOptions?.startAtSec !== undefined
-          ? Math.max(0, Math.floor(loadOptions.startAtSec * 1000))
-          : undefined,
-      );
-    },
+    skipTo: (index, loadOptions) =>
+      runQueueCommand(async () => {
+        const plugin = await loadPluginApi();
+        await pushNativeQueue(plugin, sessionQueue, index);
+        await playIndex(plugin, index, loadOptions);
+      }),
 
-    setPlayMode: async (mode) => {
-      const plugin = await loadPluginApi();
-      sessionPlayMode = mode;
-      await plugin.setPlayMode(mode as NativePlayMode);
-    },
+    setPlayMode: (mode) =>
+      runQueueCommand(async () => {
+        const plugin = await loadPluginApi();
+        const result = await plugin.setPlayMode(mode as NativePlayMode);
+        if (!result.success) throw new Error("Could not set Android play mode");
+        sessionPlayMode = mode;
+      }),
 
-    syncQueue: async (queue, currentIndexValue) => {
-      const plugin = await loadPluginApi();
-      sessionQueue = queue;
-      sessionIndex = currentIndexValue;
-      const payload: PlayingQueue = {
-        songs: queue.map(toQueueSong),
-        currentIndex: currentIndexValue >= 0 ? currentIndexValue : null,
-      };
-      await plugin.setPlayingQueue(payload, sessionPlayMode as NativePlayMode);
-      lastPushedKey = queuePushKey(queue);
-    },
+    syncQueue: (queue, currentIndexValue) =>
+      runQueueCommand(async () => {
+        const plugin = await loadPluginApi();
+        await pushNativeQueue(plugin, queue, currentIndexValue, true);
+      }),
 
     setVolume: async (volume) => {
       const plugin = await loadPluginApi();
@@ -419,17 +444,12 @@ export function createAndroidBackend(
       await plugin.pauseAfter(Math.max(0, Math.floor(delayMs)));
     },
 
-    clearPlaybackState: async () => {
-      const plugin = await loadPluginApi();
-      await plugin.stop();
-      await plugin.setPlayingQueue(
-        { songs: [], currentIndex: null },
-        sessionPlayMode as NativePlayMode,
-      );
-      sessionQueue = [];
-      sessionIndex = -1;
-      lastPushedKey = null;
-    },
+    clearPlaybackState: () =>
+      runQueueCommand(async () => {
+        const plugin = await loadPluginApi();
+        await plugin.stop();
+        await pushNativeQueue(plugin, [], -1, true);
+      }),
 
     on: (listener) => {
       listeners.add(listener);
