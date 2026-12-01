@@ -7,9 +7,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tracing::info;
 use uuid::Uuid;
+
+static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 const GENERIC_HOSTNAMES: &[&str] = &[
     "",
@@ -82,6 +86,7 @@ impl Default for Config {
 /// - Linux: `~/.config/kaulan/`
 /// - macOS: `~/Library/Application Support/kaulan/`
 /// - Windows: `%APPDATA%\kaulan\`
+/// - Android: the app-private data directory provided by Tauri
 pub fn get_config_dir() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("KAULAN_CONFIG_DIR") {
         return Some(PathBuf::from(path));
@@ -118,14 +123,7 @@ pub fn get_config_path() -> Option<PathBuf> {
 /// # Documentation
 /// See [`docs/settings-and-database-management.md`](../../../docs/settings-and-database-management.md)
 pub fn load_config() -> Option<String> {
-    let config_path = get_config_path()?;
-    if !config_path.exists() {
-        return None;
-    }
-
-    let content = fs::read_to_string(&config_path).ok()?;
-    let config: Config = serde_json::from_str(&content).ok()?;
-    config.music_directory
+    load_full_config().ok()?.music_directory
 }
 
 /// Save music directory to config file
@@ -144,66 +142,36 @@ pub fn load_config() -> Option<String> {
 /// - Creates config directory if it doesn't exist
 /// - Preserves other config fields (device_id, device_name, etc.)
 pub fn save_config(music_directory: &str) -> Result<(), Box<dyn std::error::Error>> {
-    save_config_field(|config| Config {
-        music_directory: Some(music_directory.to_string()),
-        ..config
+    save_config_at(&config_path()?, music_directory)
+}
+
+/// Save the music directory at an explicit config path, preserving other settings.
+pub fn save_config_at(
+    path: &Path,
+    music_directory: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    save_config_field_at(path, |config| {
+        config.music_directory = Some(music_directory.to_string());
     })?;
     info!("Music directory saved to config: {}", music_directory);
     Ok(())
 }
 
-/// Load or create a unique device identifier
-///
-/// # Returns
-/// A UUID v4 string that uniquely identifies this device installation
-///
-/// # Behavior
-/// - If device_id exists in config: returns it
-/// - If not: generates a new UUID and saves it to config
-pub fn load_or_create_device_id() -> String {
-    // Try to load existing device_id from config
-    if let Ok(config) = load_full_config() {
-        if let Some(id) = config.device_id {
-            info!("Loaded existing device_id: {}", id);
-            return id;
-        }
+/// Load the device UUID or persist a new UUID before returning it.
+pub fn load_or_create_device_id() -> Result<String, Box<dyn std::error::Error>> {
+    let path = config_path()?;
+    let _lock = CONFIG_WRITE_LOCK
+        .lock()
+        .map_err(|_| "Config write lock poisoned")?;
+    let mut config = read_config(&path)?;
+    if let Some(id) = config.device_id {
+        return Ok(id);
     }
 
-    // Generate new UUID
-    let new_id = Uuid::new_v4().to_string();
-    info!("Generated new device_id: {}", new_id);
-
-    // Save to config
-    let config_dir = match get_config_dir() {
-        Some(dir) => dir,
-        None => {
-            info!("Cannot save device_id: no config directory available");
-            return new_id;
-        }
-    };
-
-    if !config_dir.exists() {
-        let _ = fs::create_dir_all(&config_dir);
-    }
-
-    let config_path = match get_config_path() {
-        Some(path) => path,
-        None => {
-            info!("Cannot save device_id: no config path available");
-            return new_id;
-        }
-    };
-
-    let mut config = load_full_config().unwrap_or_default();
-    config.device_id = Some(new_id.clone());
-
-    if let Ok(content) = serde_json::to_string_pretty(&config) {
-        if fs::write(&config_path, content).is_ok() {
-            info!("Saved device_id to config");
-        }
-    }
-
-    new_id
+    let id = Uuid::new_v4().to_string();
+    config.device_id = Some(id.clone());
+    write_config(&path, &config)?;
+    Ok(id)
 }
 
 fn is_generic_hostname(name: &str) -> bool {
@@ -265,9 +233,8 @@ pub fn set_device_name(name: &str) -> Result<(), Box<dyn std::error::Error>> {
         return Err("Device name must be 1-64 characters".into());
     }
 
-    save_config_field(|config| Config {
-        device_name: Some(name.to_string()),
-        ..config
+    save_config_field_at(&config_path()?, |config| {
+        config.device_name = Some(name.to_string());
     })?;
 
     info!("Device name saved to config: {}", name);
@@ -286,9 +253,8 @@ pub fn load_periodic_discovery_enabled() -> bool {
 
 /// Persist the periodic LAN discovery setting.
 pub fn save_periodic_discovery_enabled(enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
-    save_config_field(|config| Config {
-        periodic_discovery_enabled: enabled,
-        ..config
+    save_config_field_at(&config_path()?, |config| {
+        config.periodic_discovery_enabled = enabled;
     })?;
     info!("Periodic device discovery enabled: {}", enabled);
     Ok(())
@@ -323,9 +289,8 @@ pub fn save_media_types(media_types: &[String]) -> Result<(), Box<dyn std::error
         return Err("At least one media type must be selected.".into());
     }
 
-    save_config_field(|config| Config {
-        media_types: Some(media_types.to_vec()),
-        ..config
+    save_config_field_at(&config_path()?, |config| {
+        config.media_types = Some(media_types.to_vec());
     })?;
     info!("Media types saved to config: {:?}", media_types);
     Ok(())
@@ -335,16 +300,9 @@ pub fn save_media_types(media_types: &[String]) -> Result<(), Box<dyn std::error
 ///
 /// # Returns
 /// - `Ok(Config)` - Config loaded successfully
-/// - `Err(...)` - Config doesn't exist or is invalid
+/// - `Err(...)` - Config path unavailable, unreadable or invalid
 fn load_full_config() -> Result<Config, Box<dyn std::error::Error>> {
-    let config_path = get_config_path().ok_or("No config path")?;
-    if !config_path.exists() {
-        return Err("Config file doesn't exist".into());
-    }
-
-    let content = fs::read_to_string(&config_path)?;
-    let config: Config = serde_json::from_str(&content)?;
-    Ok(config)
+    read_config(&config_path()?)
 }
 
 /// Save a config field update
@@ -353,37 +311,50 @@ fn load_full_config() -> Result<Config, Box<dyn std::error::Error>> {
 ///
 /// # Arguments
 /// * `update_fn` - Function that takes the current config and returns the updated config
-fn save_config_field<F>(update_fn: F) -> Result<(), Box<dyn std::error::Error>>
-where
-    F: FnOnce(Config) -> Config,
-{
-    let config_dir = get_config_dir().ok_or("Failed to get config dir")?;
+fn save_config_field_at(
+    path: &Path,
+    update: impl FnOnce(&mut Config),
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _lock = CONFIG_WRITE_LOCK
+        .lock()
+        .map_err(|_| "Config write lock poisoned")?;
+    let mut config = read_config(path)?;
+    update(&mut config);
+    write_config(path, &config)
+}
 
-    // Create config directory if it doesn't exist
-    if !config_dir.exists() {
-        fs::create_dir_all(&config_dir)?;
+fn config_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    get_config_path().ok_or_else(|| "No config path".into())
+}
+
+fn read_config(path: &Path) -> Result<Config, Box<dyn std::error::Error>> {
+    match fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str(&content)
+            .map_err(|err| format!("Failed to parse {}: {err}", path.display()).into()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(Config::default()),
+        Err(err) => Err(format!("Failed to read {}: {err}", path.display()).into()),
     }
+}
 
-    let config_path = get_config_path().ok_or("Failed to get config path")?;
-
-    // Load existing config or use default
-    let existing_config = load_full_config().unwrap_or_default();
-
-    // Apply the update
-    let new_config = update_fn(existing_config);
-
-    // Write to file
-    let content = serde_json::to_string_pretty(&new_config)?;
-    fs::write(&config_path, content)?;
-
+fn write_config(path: &Path, config: &Config) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(&serde_json::to_vec_pretty(config)?)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        load_media_types, load_periodic_discovery_enabled, save_media_types,
-        save_periodic_discovery_enabled,
+        config_path, load_config, load_full_config, load_media_types, load_or_create_device_id,
+        load_periodic_discovery_enabled, save_config_at, save_media_types,
+        save_periodic_discovery_enabled, set_device_name,
     };
     use std::sync::{Mutex, OnceLock};
     use tempfile::TempDir;
@@ -498,5 +469,36 @@ mod tests {
         assert!(load_periodic_discovery_enabled());
         save_periodic_discovery_enabled(false).expect("save should succeed");
         assert!(!load_periodic_discovery_enabled());
+    }
+
+    #[test]
+    fn music_directory_update_preserves_device_identity_and_settings() {
+        let _lock = config_env_lock().lock().expect("lock poisoned");
+        let _guard = ConfigEnvGuard::new();
+
+        let original_id = load_or_create_device_id().unwrap();
+        set_device_name("Music player").unwrap();
+        save_periodic_discovery_enabled(false).unwrap();
+        save_media_types(&["video".to_string()]).unwrap();
+        save_config_at(&config_path().unwrap(), "updated-music").unwrap();
+
+        assert_eq!(load_or_create_device_id().unwrap(), original_id);
+        assert_eq!(load_config().as_deref(), Some("updated-music"));
+        let config = load_full_config().unwrap();
+        assert_eq!(config.device_name.as_deref(), Some("Music player"));
+        assert!(!config.periodic_discovery_enabled);
+        assert_eq!(config.media_types.unwrap(), ["video"]);
+    }
+
+    #[test]
+    fn malformed_config_does_not_get_replaced_with_a_new_identity() {
+        let _lock = config_env_lock().lock().expect("lock poisoned");
+        let _guard = ConfigEnvGuard::new();
+        let path = config_path().unwrap();
+        std::fs::write(&path, "{").unwrap();
+
+        assert!(load_or_create_device_id().is_err());
+        assert!(save_config_at(&path, "updated-music").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
     }
 }
