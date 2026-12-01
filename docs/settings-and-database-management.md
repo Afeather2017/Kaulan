@@ -301,9 +301,15 @@ The music directory is stored in a JSON configuration file:
 | Linux | `~/.config/<app-name>/config.json` |
 | macOS | `~/Library/Application Support/<app-name>/config.json` |
 | Windows | `%APPDATA%\<app-name>\config.json` |
+| Android | `config.json` in the app-private data directory |
 
 Set `KAULAN_CONFIG_DIR` to override the config directory; `config.json` is read
 and written inside that directory.
+
+The backend creates and saves the device UUID before advertising it to other
+devices. Settings updates preserve that UUID and atomically replace the config
+file. If the backend cannot read the config or save a new UUID, startup
+reports the error so the file can be repaired.
 
 **Config Format:**
 ```json

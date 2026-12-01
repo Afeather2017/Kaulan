@@ -319,11 +319,10 @@ pub async fn start_server(
     info!("Startup scan is handled by frontend via /api/database/update?startup=true (docs/startup-scan.md).");
 
     // Initialize device discovery
-    let device_id = config::load_or_create_device_id();
+    let device_id = config::load_or_create_device_id()?;
     let device_name = config::get_configured_device_name()
         .or_else(config::get_hostname_device_name)
         .unwrap_or_else(|| config::generate_fallback_device_name(&device_id));
-    info!("Device ID: {}", device_id);
     info!("Device name: {}", device_name);
     let periodic_discovery_enabled = config::load_periodic_discovery_enabled();
     info!(

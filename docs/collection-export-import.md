@@ -7,10 +7,10 @@ moving to another device) and restore them afterward.
 
 The export deliberately **drops volatile fields** (`song_id`, `lufs`, `path`,
 `stream_url`, `cover_url`, …) and keys each song by `(device_id, song_name)`.
-The reason: the local SQLite DB is rebuilt on re-install, so song `id`
-values change. The device UUID remains stable even when its IP address changes,
-and song filenames are stable as long as the user's files don't move, so that
-pair is the durable import key.
+The local SQLite DB can be rebuilt, changing song IDs. The device UUID is
+stored in the server's `config.json`. It survives restarts, music directory
+changes, and IP address changes. Clearing app data or reinstalling can remove
+that file and give the source a new UUID.
 
 Related source files:
 - Frontend utility: `frontend/src/utils/collectionTransfer.ts` (`buildCollectionsExport`, `parseCollectionsExport`, `mergeCollectionsFromImport`)
@@ -129,9 +129,11 @@ If the library is still loading when the user imports, songs from not-yet-
 loaded sources will be counted as skipped. The user should wait for the
 library to finish loading before importing.
 
-An export is tied to the original Kaulan device UUIDs. Importing on another
-instance requires adding the original source devices first; unrelated devices
-with similar files do not match automatically.
+An export is tied to its original Kaulan source UUIDs. Add the original remote
+sources before importing. If a source lost its UUID and still serves the same
+library, make a copy of the export and replace only that source's old
+`device_id` with the current value from `GET /api/discovery/self` on that
+source. Then import the copy once the library finishes loading.
 
 ## Why not `tauri-plugin-file-access`?
 

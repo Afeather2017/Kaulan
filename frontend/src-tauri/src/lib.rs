@@ -6,7 +6,6 @@ use jni::objects::{GlobalRef, JObject, JString, JValue};
 #[cfg(target_os = "android")]
 use jni::JavaVM;
 use netease_api::auth::Session as NeteaseSession;
-use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -289,6 +288,14 @@ struct KaulanServer {
 
 impl KaulanServer {
     fn start_backend(self: &Arc<Self>, source: &str) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        let data_dir = self
+            .data_dir
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or("Android app data directory is unavailable")?;
+
         if self
             .running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -305,11 +312,8 @@ impl KaulanServer {
 
         #[cfg(target_os = "android")]
         {
-            let data_dir = self.data_dir.lock().unwrap().clone();
             std::env::set_var("TAURI_PLATFORM", "android");
-            if let Some(ref dir) = data_dir {
-                std::env::set_var("TAURI_ANDROID_DATA_DIR", dir);
-            }
+            std::env::set_var("TAURI_ANDROID_DATA_DIR", data_dir);
         }
 
         let server_handle = self.clone();
@@ -784,26 +788,15 @@ fn set_music_directory(app: tauri::AppHandle, new_path: String) -> Result<(), St
         return Err(format!("Path is not a directory: {}", new_path));
     }
 
-    // Save config file using Tauri's path API and std::fs
     let path_resolver = app.path();
-    let config_dir = path_resolver
-        .app_config_dir()
-        .map_err(|e| format!("Failed to get config dir: {}", e))?;
-
-    // Create config directory if needed
-    if !config_dir.exists() {
-        fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
+    let config_dir = if cfg!(target_os = "android") {
+        path_resolver.app_data_dir()
+    } else {
+        path_resolver.app_config_dir()
     }
-
-    let config_path = config_dir.join("config.json");
-    let config = json!({
-        "music_directory": new_path
-    });
-
-    fs::write(&config_path, config.to_string()).map_err(|e| e.to_string())?;
-
-    log::info!("Music directory saved to config: {}", new_path);
-    Ok(())
+    .map_err(|e| format!("Failed to get config dir: {}", e))?;
+    kaulan::config::save_config_at(&config_dir.join("config.json"), &new_path)
+        .map_err(|e| e.to_string())
 }
 
 /// Request MANAGE_EXTERNAL_STORAGE permission for reading local lyrics files on Android
