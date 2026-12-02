@@ -50,6 +50,11 @@ The Android backend converts the native snapshot to the shared
 the web backend. A separate frontend ticker interpolates visible position from
 the latest snapshot timestamp.
 
+Android's media notification uses the native media session for elapsed time.
+The service republishes the player's position and speed when Media3 starts
+playing, pauses for buffering, or resumes, so Android can advance or hold the
+timer while the app is in the background.
+
 ```mermaid
 sequenceDiagram
     participant UI as Vue UI
