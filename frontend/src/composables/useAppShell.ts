@@ -1237,6 +1237,7 @@ export function useAppShell() {
     currentSongLyricApiBase,
     currentSongShareUrl,
     isPlaying: player.isPlaying,
+    isBuffering: computed(() => player.status.value === "buffering"),
     currentTime: player.currentTime,
     duration: player.duration,
     playMode: player.playMode,

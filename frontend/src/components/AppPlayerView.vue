@@ -288,6 +288,7 @@
           :current-time="currentTime"
           :duration="duration"
           :is-playing="isPlaying"
+          :is-buffering="isBuffering"
           :play-mode="playMode"
           :current-song-name="currentSongName"
           :cover-url="coverUrl"
@@ -309,6 +310,7 @@
     :current-time="currentTime"
     :duration="duration"
     :is-playing="isPlaying"
+    :is-buffering="isBuffering"
     :play-mode="playMode"
     :current-song-name="currentSongName"
     :cover-url="coverUrl"
@@ -358,6 +360,7 @@ const props = defineProps<{
   currentLyricIndex?: number;
   duration: number;
   isPlaying: boolean;
+  isBuffering?: boolean;
   playMode: "sequential" | "shuffle" | "loop";
   canShare?: boolean;
 }>();
@@ -632,7 +635,7 @@ const enterLyricEditMode = () => {
     return;
   }
 
-  if (props.isPlaying) {
+  if (props.isPlaying || props.isBuffering) {
     emit("pause");
   }
 
@@ -745,7 +748,7 @@ const openRawLyricEditor = () => {
     return;
   }
 
-  if (props.isPlaying) {
+  if (props.isPlaying || props.isBuffering) {
     emit("pause");
   }
 

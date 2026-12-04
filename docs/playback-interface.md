@@ -41,7 +41,8 @@ This document supersedes the authority rules described in
 ## State model
 
 ```ts
-type PlaybackStatus = "idle" | "loading" | "playing" | "paused" | "error";
+type PlaybackStatus =
+  | "idle" | "loading" | "playing" | "buffering" | "paused" | "error";
 
 interface PlaybackSnapshot {
   status: PlaybackStatus;
@@ -58,7 +59,9 @@ interface PlaybackSnapshot {
 
 `isPlaying` is a derived value (`status === "playing"`). Every snapshot
 carries `positionAtMs` so the engine's 250 ms ticker interpolates the
-displayed position between updates on both platforms.
+displayed position between updates while playing. Android snapshots report
+`buffering` when playback is requested and Media3 is waiting for data. The
+displayed position holds and the Pause control stays available.
 
 ### Event derivation
 

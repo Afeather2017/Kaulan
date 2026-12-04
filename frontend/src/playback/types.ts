@@ -7,6 +7,7 @@ export type PlaybackStatus =
   | "idle"
   | "loading"
   | "playing"
+  | "buffering"
   | "paused"
   | "error";
 

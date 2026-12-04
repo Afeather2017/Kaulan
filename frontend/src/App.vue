@@ -101,6 +101,7 @@
           :current-lyric-index="currentLyricIndex"
           :duration="duration"
           :is-playing="isPlaying"
+          :is-buffering="isBuffering"
           :play-mode="playMode"
           :can-share="Boolean(currentSongShareUrl)"
           @lyric-line-click="handleLyricLineClick"
@@ -356,6 +357,7 @@ const {
   currentSongLyricApiBase,
   currentSongShareUrl,
   isPlaying,
+  isBuffering,
   currentTime,
   duration,
   playMode,

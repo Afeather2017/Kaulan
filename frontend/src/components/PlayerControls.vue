@@ -31,6 +31,7 @@
           </div>
           <div class="play-info">
             <span class="progress-time">{{ formatTime(currentTime) }}</span>
+            <span v-if="isBuffering" role="status">缓冲中</span>
             <span class="progress-time">{{ formatTime(duration) }}</span>
           </div>
         </div>
@@ -54,8 +55,12 @@
       <button class="control-btn" @click="$emit('previous')">
         <i class="fas fa-step-backward"></i>
       </button>
-      <button class="control-btn" @click="handlePlayPause">
-        <i v-if="isPlaying" class="fas fa-pause"></i>
+      <button
+        class="control-btn"
+        :aria-label="canPause ? '暂停' : '播放'"
+        @click="handlePlayPause"
+      >
+        <i v-if="canPause" class="fas fa-pause"></i>
         <i v-else class="fas fa-play"></i>
       </button>
       <button class="control-btn" @click="$emit('next')">
@@ -75,6 +80,7 @@ const props = defineProps<{
   currentTime: number;
   duration: number;
   isPlaying: boolean;
+  isBuffering?: boolean;
   playMode: "sequential" | "shuffle" | "loop";
   currentSongName?: string;
   coverUrl?: string | null;
@@ -93,6 +99,7 @@ const emit = defineEmits<{
 
 const progressBar = ref<HTMLElement | null>(null);
 const coverFailed = ref(false);
+const canPause = computed(() => props.isPlaying || props.isBuffering);
 
 const coverUrl = computed(() => {
   coverFailed.value = false;
@@ -124,7 +131,7 @@ const handleSeek = (event: MouseEvent) => {
 };
 
 const handlePlayPause = () => {
-  if (props.isPlaying) {
+  if (canPause.value) {
     emit("pause");
     return;
   }
