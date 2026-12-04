@@ -110,8 +110,6 @@ if not defined LATEST_TAG (
 REM Build the local plugin package before Vue type-checking. dist-js is a
 REM generated artifact and is not stored in git.
 echo [1/6] Building Android playback plugin JavaScript bridge...
-node "%PROJECT_ROOT%scripts\patch-music-notification.mjs"
-if errorlevel 1 exit /b 1
 if not exist "%MUSIC_NOTIFICATION_PLUGIN_DIR%\node_modules\.bin\rollup.cmd" (
     call npm --prefix "%MUSIC_NOTIFICATION_PLUGIN_DIR%" ci
     if errorlevel 1 exit /b 1
