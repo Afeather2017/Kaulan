@@ -45,6 +45,8 @@ The Android release job runs as a per-ABI matrix. Each leg builds and caches onl
 
 The root [`build-android.sh`](../build-android.sh) script performs the same staged-bundle preflight locally. It also builds the vendored music-notification JavaScript bridge before Tauri starts, because the plugin's ignored `dist-js` declarations must match its current source. Targeted builds such as `./build-android.sh --target aarch64` only require the matching target subtree plus `binding.rs`; the default multi-ABI build requires all four Android target subtrees. Pass `--no-aab` to emit APKs only (the per-ABI CI legs use this). The Windows [`build-android.bat`](../build-android.bat) script performs the same plugin build step.
 
+Both scripts compile the Android plugin directly from the pinned submodule source.
+
 ## FFmpeg build dependencies
 
 The workflow installs FFmpeg 8.1.1 development dependencies before Rust builds:
