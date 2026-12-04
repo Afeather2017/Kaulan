@@ -13,6 +13,8 @@ Related source files:
 - `vendor/tauri-plugin-music-notification/android/src/main/java/MusicNotificationPlugin.kt` (Tauri commands, bound to the service)
 - `vendor/tauri-plugin-music-notification/android/src/main/java/MusicPlayerService.kt` (foreground service, notification, embedded server lifetime)
 - `vendor/tauri-plugin-music-notification/android/src/main/java/com/plugin/music_notification/core/PlayerCore.kt` (queue, playback requests, engine ownership)
+- `vendor/tauri-plugin-music-notification/android/src/main/java/com/plugin/music_notification/core/PlaybackEngine.kt` (engine interface and playing-state callback)
+- `vendor/tauri-plugin-music-notification/android/src/main/java/com/plugin/music_notification/core/Media3PlaybackEngine.kt` (Media3 engine; reports playing/buffering transitions)
 - `vendor/tauri-plugin-music-notification/android/src/main/java/com/plugin/music_notification/core/SessionStore.kt` (session persistence codec)
 - `vendor/tauri-plugin-music-notification/guest-js/index.ts`
 
