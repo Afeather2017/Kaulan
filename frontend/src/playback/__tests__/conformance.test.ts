@@ -680,6 +680,26 @@ describe("playback interface conformance", () => {
       });
     });
 
+    it("holds elapsed time during native buffering and resumes on playback", async () => {
+      const h = await setupHarness("android");
+      await h.engine.playSong(makeSongs()[0], undefined, makeSongs());
+      h.native.positionMs = 8000;
+      h.native.playing = false;
+      vi.spyOn(h.native, "status").mockReturnValueOnce("buffering");
+      h.native.emitEvent("transition");
+
+      expect(h.engine.status.value).toBe("buffering");
+      expect(h.engine.isPlaying.value).toBe(false);
+      vi.advanceTimersByTime(1000);
+      expect(h.engine.currentTime.value).toBe(8);
+
+      h.native.playing = true;
+      h.native.emitEvent("transition");
+      vi.advanceTimersByTime(1000);
+      expect(h.engine.status.value).toBe("playing");
+      expect(h.engine.currentTime.value).toBe(9);
+    });
+
     it("native completion auto-advance reconciles the engine", async () => {
       const h = await setupHarness("android");
       await h.engine.playSong(makeSongs()[0], undefined, makeSongs());

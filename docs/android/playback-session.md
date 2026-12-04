@@ -13,7 +13,7 @@ Related source files:
 - `vendor/tauri-plugin-music-notification/android/src/main/java/MusicNotificationPlugin.kt` (Tauri commands, bound to the service)
 - `vendor/tauri-plugin-music-notification/android/src/main/java/MusicPlayerService.kt` (foreground service, notification, embedded server lifetime)
 - `vendor/tauri-plugin-music-notification/android/src/main/java/com/plugin/music_notification/core/PlayerCore.kt` (queue, playback requests, engine ownership)
-- `vendor/tauri-plugin-music-notification/android/src/main/java/com/plugin/music_notification/core/PlaybackEngine.kt` (engine interface and playing-state callback)
+- `vendor/tauri-plugin-music-notification/android/src/main/java/com/plugin/music_notification/core/PlaybackEngine.kt` (engine interface and playback-state callback)
 - `vendor/tauri-plugin-music-notification/android/src/main/java/com/plugin/music_notification/core/Media3PlaybackEngine.kt` (Media3 engine; reports playing/buffering transitions)
 - `vendor/tauri-plugin-music-notification/android/src/main/java/com/plugin/music_notification/core/SessionStore.kt` (session persistence codec)
 - `vendor/tauri-plugin-music-notification/guest-js/index.ts`
@@ -42,7 +42,7 @@ The service emits `playback:event` snapshots through Tauri on transitions and
 every 250 ms while playing. Each snapshot contains:
 
 - `reason`: `tick`, `transition`, or `error`
-- native status: `idle`, `loading`, `playing`, `paused`, or `error`
+- native status: `idle`, `loading`, `playing`, `buffering`, `paused`, or `error`
 - queue index and song ID
 - position, duration, and sample time
 - play mode
@@ -52,10 +52,20 @@ The Android backend converts the native snapshot to the shared
 the web backend. A separate frontend ticker interpolates visible position from
 the latest snapshot timestamp.
 
-Android's media notification uses the native media session for elapsed time.
-The service republishes the player's position and speed when Media3 starts
-playing, pauses for buffering, or resumes, so Android can advance or hold the
-timer while the app is in the background.
+`loading` covers source resolution and initial preparation. A prepared player
+reports `buffering` when Media3 needs more media data and playback is still
+requested. This can happen during startup, after a seek, or when the buffer
+runs out mid-track. The app shows the buffering status and keeps Pause
+available. The service reports `STATE_BUFFERING` with zero speed to Android's
+media session, marks the notification ongoing, and holds elapsed time.
+On Android 13 and later, the media controls show a spinner with a separate
+Pause action.
+
+Media3 resumes automatically once enough data arrives. If the connection
+continues delivering data more slowly than playback consumes it, playback can
+alternate between playing and buffering until the track has loaded. Pressing
+Pause during a stall clears the play request and leaves the player paused
+when the buffer refills.
 
 ```mermaid
 sequenceDiagram
